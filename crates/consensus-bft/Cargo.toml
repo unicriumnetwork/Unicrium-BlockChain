@@ -1,0 +1,51 @@
+[package]
+name = "unicrium-bft"
+version.workspace = true
+edition.workspace = true
+# Parts are derived from Malachite, which is Apache-2.0 only.
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+sha2.workspace = true
+unicrium-types.workspace = true
+unicrium-storage.workspace = true
+unicrium-consensus.workspace = true
+unicrium-stateless.workspace = true
+unicrium-mempool.workspace = true
+
+# Malachite (Circle's BFT engine with Unicrium's fixes, in third_party/malachite, used as a library; pinned to
+# commit 8ee5d998 of that checkout).
+malachitebft-app-channel = { package = "arc-malachitebft-app-channel", path = "../../third_party/malachite/code/crates/app-channel" }
+malachitebft-app = { package = "arc-malachitebft-app", path = "../../third_party/malachite/code/crates/app" }
+malachitebft-codec = { package = "arc-malachitebft-codec", path = "../../third_party/malachite/code/crates/codec" }
+malachitebft-core-types = { package = "arc-malachitebft-core-types", path = "../../third_party/malachite/code/crates/core-types", features = ["serde"] }
+malachitebft-core-consensus = { package = "arc-malachitebft-core-consensus", path = "../../third_party/malachite/code/crates/core-consensus" }
+malachitebft-config = { package = "arc-malachitebft-config", path = "../../third_party/malachite/code/crates/config" }
+malachitebft-proto = { package = "arc-malachitebft-proto", path = "../../third_party/malachite/code/crates/proto" }
+malachitebft-signing = { package = "arc-malachitebft-signing", path = "../../third_party/malachite/code/crates/signing" }
+malachitebft-signing-ed25519 = { package = "arc-malachitebft-signing-ed25519", path = "../../third_party/malachite/code/crates/signing-ed25519", features = ["rand", "serde"] }
+malachitebft-sync = { package = "arc-malachitebft-sync", path = "../../third_party/malachite/code/crates/sync" }
+
+alloy-primitives.workspace = true
+async-trait = "0.1"
+bytes = "1"
+eyre = "0.6"
+hex = { version = "0.4", features = ["serde"] }
+prost = "0.13"
+prost-types = "0.13"
+rand = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+sha3.workspace = true
+signature = "2"
+tokio.workspace = true
+tracing.workspace = true
+malachitebft-engine = { package = "arc-malachitebft-engine", path = "../../third_party/malachite/code/crates/engine" }
+
+[build-dependencies]
+prost-build = "0.13"
+protox = "0.8"
+
+[dev-dependencies]
+tempfile = "3.13"

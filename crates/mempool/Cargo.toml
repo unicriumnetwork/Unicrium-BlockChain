@@ -1,0 +1,20 @@
+[package]
+name = "unicrium-mempool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+unicrium-types.workspace = true
+unicrium-storage.workspace = true
+alloy-primitives.workspace = true
+thiserror.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+k256 = { version = "0.13.4", features = ["ecdsa"] }
+rand = "0.8.5"
+sha3 = "0.10.8"
+tempfile = "3.13"

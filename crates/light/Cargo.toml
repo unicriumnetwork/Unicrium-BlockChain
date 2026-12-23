@@ -1,0 +1,27 @@
+[package]
+name = "unicrium-light"
+version = "0.1.0"
+edition = "2021"
+description = "Unicrium light client core: verifies blocks (BFT commit certificates) and state proofs against a trusted validator set. no_std + alloc, so it also runs on microcontrollers (ESP32-S3)."
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["std"]
+std = ["sha3/std", "ed25519-dalek/std"]
+
+[dependencies]
+sha3 = { version = "0.10.8", default-features = false }
+ed25519-dalek = { version = "2.2.0", default-features = false }
+
+[dev-dependencies]
+unicrium-bft.workspace = true
+unicrium-types.workspace = true
+unicrium-storage.workspace = true
+malachitebft-core-types = { package = "arc-malachitebft-core-types", path = "../../third_party/malachite/code/crates/core-types", features = ["serde"] }
+prost = "0.13"
+tempfile = "3"
+alloy-trie.workspace = true
+alloy-primitives.workspace = true
+alloy-rlp.workspace = true
+hex.workspace = true
+serde_json.workspace = true

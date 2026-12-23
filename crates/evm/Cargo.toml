@@ -1,0 +1,21 @@
+[package]
+name = "unicrium-evm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+unicrium-types.workspace = true
+unicrium-storage.workspace = true
+revm.workspace = true
+alloy-primitives.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# ML-DSA-65 (FIPS 204) for the post-quantum signature precompile (pq.rs)
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
+
+[dev-dependencies]
+tempfile = "3.13"

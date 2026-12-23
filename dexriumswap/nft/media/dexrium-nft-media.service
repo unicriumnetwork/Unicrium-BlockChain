@@ -1,0 +1,16 @@
+[Unit]
+Description=Dexrium NFT media upload (images and metadata for the Create page)
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/dexrium-nft
+ExecStart=/usr/bin/node --max-old-space-size=160 media/server.cjs
+Environment=PORT=8740
+Restart=always
+RestartSec=5
+StandardOutput=null
+MemoryMax=256M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

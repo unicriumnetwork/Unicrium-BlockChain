@@ -1,0 +1,16 @@
+{
+  "name": "dexrium-nft",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "hardhat test",
+    "media": "node media/server.cjs"
+  },
+  "dependencies": {
+    "ethers": "6.16.0"
+  },
+  "devDependencies": {
+    "hardhat": "2.27.1",
+    "@nomicfoundation/hardhat-toolbox": "4.0.0"
+  }
+}

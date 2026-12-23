@@ -1,0 +1,14 @@
+{
+  "name": "dexrium-contracts",
+  "version": "2.0.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "hardhat test"
+  },
+  "devDependencies": {
+    "hardhat": "2.27.1",
+    "@nomicfoundation/hardhat-toolbox": "4.0.0",
+    "ethers": "6.16.0"
+  }
+}

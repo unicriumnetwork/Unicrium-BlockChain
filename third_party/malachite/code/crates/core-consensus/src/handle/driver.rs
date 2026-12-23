@@ -1,0 +1,529 @@
+// Modified by Unicrium (2026): see third_party/malachite/UNICRIUM-CHANGES.md.
+use malachitebft_core_driver::Input as DriverInput;
+use malachitebft_core_driver::Output as DriverOutput;
+use malachitebft_core_types::{NilOrVal, VoteType};
+
+use crate::handle::decide::decide;
+use crate::handle::on_proposal;
+use crate::handle::signature::sign_proposal;
+use crate::handle::signature::sign_vote;
+use crate::handle::vote::on_vote;
+use crate::params::HIDDEN_LOCK_ROUND;
+use crate::prelude::*;
+use crate::types::{
+    LivenessMsg, {LocallyProposedValue, SignedConsensusMsg},
+};
+use crate::util::pretty::PrettyVal;
+use crate::Role;
+
+use super::propose::on_propose;
+
+#[async_recursion]
+pub async fn apply_driver_input<Ctx>(
+    co: &Co<Ctx>,
+    state: &mut State<Ctx>,
+    metrics: &Metrics,
+    input: DriverInput<Ctx>,
+) -> Result<(), Error<Ctx>>
+where
+    Ctx: Context,
+{
+    match &input {
+        DriverInput::NewRound(height, round, proposer) => {
+            #[cfg(feature = "metrics")]
+            metrics.round.set(round.as_i64());
+
+            // Publishing the round certificate upon entering round > 0
+            // is part of the new round synchronization mechanism, which
+            // ensures all validators advance through rounds even in the
+            // presence of asynchrony or Byzantine behavior. Moreover,
+            // it guarantees that after GST, all correct replicas will receive
+            // the round certificate and enter the same round within bounded time.
+            if round > &Round::new(0) && state.is_active_validator() {
+                if let Some(cert) = state.driver.round_certificate() {
+                    if cert.enter_round == *round {
+                        info!(
+                            %cert.certificate.height,
+                            %cert.enter_round,
+                            number_of_votes = cert.certificate.round_signatures.len(),
+                            "Sending round certificate"
+                        );
+                        perform!(
+                            co,
+                            Effect::PublishLivenessMsg(
+                                LivenessMsg::SkipRoundCertificate(cert.certificate.clone()),
+                                Default::default()
+                            )
+                        );
+                    }
+                }
+            }
+
+            let role = if state.address() == proposer {
+                Role::Proposer
+            } else if state.is_active_validator() {
+                Role::Validator
+            } else {
+                Role::None
+            };
+
+            info!(%height, %round, %proposer, ?role, "Starting new round");
+
+            state.last_signed_prevote = None;
+            state.last_signed_precommit = None;
+
+            perform!(co, Effect::CancelAllTimeouts(Default::default()));
+            perform!(
+                co,
+                Effect::StartRound(*height, *round, proposer.clone(), role, Default::default())
+            );
+
+            // Schedule rebroadcast timer
+            let timeout = Timeout::rebroadcast(*round);
+            perform!(co, Effect::ScheduleTimeout(timeout, Default::default()));
+        }
+
+        DriverInput::ProposeValue(round, _) => {
+            perform!(
+                co,
+                Effect::CancelTimeout(Timeout::propose(*round), Default::default())
+            );
+        }
+
+        DriverInput::Proposal(proposal, _validity) => {
+            if proposal.height() != state.driver.height() {
+                warn!(
+                    "Received proposal for wrong height {}, current height: {}",
+                    proposal.height(),
+                    state.driver.height()
+                );
+
+                return Ok(());
+            }
+        }
+
+        DriverInput::Vote(ref vote) => {
+            if vote.height() != state.driver.height() {
+                warn!(
+                    "Received vote for wrong height {}, current height: {}",
+                    vote.height(),
+                    state.driver.height()
+                );
+
+                return Ok(());
+            }
+
+            #[cfg(feature = "metrics")]
+            if state.finalization_period && vote.vote_type() == VoteType::Precommit {
+                if let Some((decided_round, decided_value)) = state.driver.decided_value() {
+                    if vote.round() == decided_round
+                        && *vote.value() == NilOrVal::Val(decided_value.id())
+                    {
+                        metrics.additional_precommits.inc();
+                    }
+                }
+            }
+        }
+
+        DriverInput::CommitCertificate(certificate) => {
+            if certificate.height != state.driver.height() {
+                warn!(
+                    "Received commit certificate for wrong height {}, current height: {}",
+                    certificate.height,
+                    state.driver.height()
+                );
+
+                return Ok(());
+            }
+        }
+
+        DriverInput::PolkaCertificate(certificate) => {
+            if certificate.height != state.driver.height() {
+                warn!(
+                    "Received polka certificate for wrong height {}, current height: {}",
+                    certificate.height,
+                    state.driver.height()
+                );
+
+                return Ok(());
+            }
+        }
+
+        DriverInput::TimeoutElapsed(_) => (),
+
+        DriverInput::SyncDecision(proposal) => {
+            if proposal.height() != state.driver.height() {
+                warn!(
+                    "Received sync decision for wrong height {}, current height: {}",
+                    proposal.height(),
+                    state.driver.height()
+                );
+
+                return Ok(());
+            }
+        }
+    }
+
+    // Record the step we were in
+    let prev_step = state.driver.step();
+
+    let outputs = state
+        .driver
+        .process(input)
+        .map_err(|e| Error::DriverProcess(e))?;
+
+    // Record the step we are now at
+    let new_step = state.driver.step();
+
+    // If the step has changed, update the metrics
+    if prev_step != new_step {
+        debug!(step.previous = ?prev_step, step.new = ?new_step, "Transitioned to new step");
+
+        if let Some(valid) = &state.driver.valid_value() {
+            if state.driver.step_is_propose() {
+                info!(
+                    round = %valid.round,
+                    "Entering Propose step with a valid value"
+                );
+            }
+        }
+
+        #[cfg(feature = "metrics")]
+        {
+            metrics.step_end(prev_step);
+            metrics.step_start(new_step);
+        }
+    }
+
+    if prev_step != new_step && state.driver.step_is_prevote() {
+        // Cancel the Propose timeout since we have moved from Propose to Prevote
+        perform!(
+            co,
+            Effect::CancelTimeout(Timeout::propose(state.driver.round()), Default::default())
+        );
+    }
+
+    process_driver_outputs(co, state, metrics, outputs).await?;
+
+    Ok(())
+}
+
+async fn process_driver_outputs<Ctx>(
+    co: &Co<Ctx>,
+    state: &mut State<Ctx>,
+    metrics: &Metrics,
+    outputs: Vec<DriverOutput<Ctx>>,
+) -> Result<(), Error<Ctx>>
+where
+    Ctx: Context,
+{
+    for output in outputs {
+        process_driver_output(co, state, metrics, output).await?;
+    }
+
+    Ok(())
+}
+
+async fn process_driver_output<Ctx>(
+    co: &Co<Ctx>,
+    state: &mut State<Ctx>,
+    metrics: &Metrics,
+    output: DriverOutput<Ctx>,
+) -> Result<(), Error<Ctx>>
+where
+    Ctx: Context,
+{
+    match output {
+        DriverOutput::NewRound(height, round) => {
+            let proposer = state.get_proposer(height, round);
+            apply_driver_input(
+                co,
+                state,
+                metrics,
+                DriverInput::NewRound(height, round, proposer.clone()),
+            )
+            .await
+        }
+
+        DriverOutput::Propose(proposal) => {
+            info!(
+                id = %proposal.value().id(),
+                height = %proposal.height(),
+                round = %proposal.round(),
+                "Proposing value"
+            );
+
+            // Only sign and publish if we're an active validator
+            if state.is_active_validator() {
+                let signed_proposal = sign_proposal(co, proposal.clone()).await?;
+
+                if signed_proposal.pol_round().is_defined() {
+                    perform!(
+                        co,
+                        Effect::RestreamProposal(
+                            signed_proposal.height(),
+                            signed_proposal.round(),
+                            signed_proposal.pol_round(),
+                            signed_proposal.validator_address().clone(),
+                            signed_proposal.value().id(),
+                            Default::default()
+                        )
+                    );
+                }
+
+                on_proposal(co, state, metrics, signed_proposal.clone()).await?;
+
+                // Proposal messages should not be broadcasted if they are implicit,
+                // instead they should be inferred from the block parts.
+                if state.params.value_payload.include_proposal() {
+                    perform!(
+                        co,
+                        Effect::PublishConsensusMsg(
+                            SignedConsensusMsg::Proposal(signed_proposal),
+                            Default::default()
+                        )
+                    );
+                };
+
+                // When the proposed value is a re-proposal (i.e., it has a pol_round),
+                // publishing the polka certificate of the re-proposed value
+                // ensures all validators receive it, which is necessary for
+                // them to accept the re-proposed value.
+                if proposal.pol_round().is_defined() {
+                    let polka_certificate = state
+                        .polka_certificate(proposal.pol_round(), &proposal.value().id())
+                        .ok_or_else(|| {
+                            Error::MissingPolkaCertificate(
+                                state.driver.height(),
+                                proposal.pol_round(),
+                                proposal.value().id().clone(),
+                                "reproposal",
+                            )
+                        })?;
+
+                    // Publish the polka certificate at pol_round for the re-proposed value
+                    perform!(
+                        co,
+                        Effect::PublishLivenessMsg(
+                            LivenessMsg::PolkaCertificate(polka_certificate.clone()),
+                            Default::default()
+                        )
+                    );
+                }
+            }
+
+            Ok(())
+        }
+
+        DriverOutput::Vote(vote) => {
+            // Upon locking, in addition to publishing a Precommit message,
+            // a validator must request the application to restream the proposal,
+            // publish the proposal message, and publish the polka certificate.
+            // In other words, it must ensure that all validators receive the same events
+            // that led it to lock a value. Together with the timeout mechanisms,
+            // this guarantees that after GST, all correct validators will update
+            // their validValue and validRound to these values in this round.
+            // As a result, Malachite ensures liveness, because all validators
+            // will be aware of the most recently locked value, and whichever validator
+            // becomes the leader in one of the following rounds will propose a value
+            // that all correct validators can accept.
+            // Importantly, this mechanism does not need to be enabled from round 0,
+            // as it is expensive; it can be activated from any round as a last-resort
+            // backup to guarantee liveness.
+            if let (VoteType::Precommit, NilOrVal::Val(value_id)) = (vote.vote_type(), vote.value())
+            {
+                // Prune all votes and certificates for the previous rounds as we know we are not going to use them anymore.
+                state.driver.prune_votes_and_certificates(vote.round());
+
+                if state.driver.round() >= HIDDEN_LOCK_ROUND && state.is_active_validator() {
+                    if let Some((signed_proposal, Validity::Valid)) = state
+                        .driver
+                        .proposal_and_validity_for_round_and_value(vote.round(), value_id.clone())
+                    {
+                        perform!(
+                            co,
+                            Effect::RestreamProposal(
+                                signed_proposal.height(),
+                                signed_proposal.round(),
+                                signed_proposal.pol_round(),
+                                signed_proposal.validator_address().clone(),
+                                signed_proposal.value().id(),
+                                Default::default()
+                            )
+                        );
+
+                        if state.params.value_payload.include_proposal() {
+                            perform!(
+                                co,
+                                Effect::PublishConsensusMsg(
+                                    SignedConsensusMsg::Proposal(signed_proposal.clone()),
+                                    Default::default()
+                                )
+                            );
+                        }
+
+                        let polka_certificate = state
+                            .polka_certificate(vote.round(), value_id)
+                            .ok_or_else(|| {
+                                Error::MissingPolkaCertificate(
+                                    state.driver.height(),
+                                    vote.round(),
+                                    value_id.clone(),
+                                    "precommit",
+                                )
+                            })?;
+
+                        perform!(
+                            co,
+                            Effect::PublishLivenessMsg(
+                                LivenessMsg::PolkaCertificate(polka_certificate.clone()),
+                                Default::default()
+                            )
+                        );
+                    }
+                }
+            }
+
+            if state.is_active_validator() {
+                info!(
+                    vote_type = ?vote.vote_type(),
+                    value = %PrettyVal(vote.value().as_ref()),
+                    round = %vote.round(),
+                    "Voting",
+                );
+
+                let extended_vote = extend_vote(co, vote).await?;
+                let signed_vote = sign_vote(co, extended_vote).await?;
+
+                on_vote(co, state, metrics, signed_vote.clone()).await?;
+
+                perform!(
+                    co,
+                    Effect::PublishConsensusMsg(
+                        SignedConsensusMsg::Vote(signed_vote.clone()),
+                        Default::default()
+                    )
+                );
+
+                state.set_last_vote(signed_vote);
+
+                // Schedule rebroadcast timer
+                let timeout = Timeout::rebroadcast(state.driver.round());
+                perform!(co, Effect::ScheduleTimeout(timeout, Default::default()));
+            }
+
+            Ok(())
+        }
+
+        DriverOutput::Decide(consensus_round, proposal) => {
+            info!(
+                round = %consensus_round,
+                height = %proposal.height(),
+                value = %proposal.value().id(),
+                "Decided",
+            );
+
+            // Unicrium: a validator that sees +2/3 precommits before casting its own decides without
+            // ever precommitting (Tendermint L49), so a validator that is a little slower than the
+            // others (a phone behind a sentry) never signs, is never in a commit certificate, and is
+            // jailed for downtime although it follows every block. Cast the missing precommit for the
+            // decided value now; peers still in their finalization period (target time) add it to the
+            // extended certificate. It cannot conflict: it is for the value this height decided, and it
+            // is only sent when all of these hold, so it can never be a second precommit in a round:
+            //  * we are still in the decided round (no later round, so nothing of ours was pruned),
+            //  * we have not signed a precommit in this round (reset at round start, kept in memory),
+            //  * the vote keeper holds no precommit of ours in this round (covers a restart: our own
+            //    votes are replayed from the WAL into the keeper),
+            //  * the decision was reached live, not via sync (sync brings its own certificate).
+            let height = proposal.height();
+            let address = state.address().clone();
+            let decided_id = proposal.value().id();
+            let live = state.driver.commit_certificate(consensus_round, &decided_id).is_none();
+            let in_round = state.driver.round() == consensus_round;
+            let signed_here = state.last_signed_precommit.is_some()
+                || state
+                    .driver
+                    .votes()
+                    .per_round(consensus_round)
+                    .and_then(|r| r.get_vote(VoteType::Precommit, &address))
+                    .is_some();
+            if state.is_active_validator() && live && in_round && !signed_here {
+                let vote = state.ctx.new_precommit(height, consensus_round, NilOrVal::Val(decided_id), address);
+                info!(round = %consensus_round, "Late precommit for the decided value");
+                let extended_vote = extend_vote(co, vote).await?;
+                let signed_vote = sign_vote(co, extended_vote).await?;
+                perform!(
+                    co,
+                    Effect::PublishConsensusMsg(
+                        SignedConsensusMsg::Vote(signed_vote.clone()),
+                        Default::default()
+                    )
+                );
+                state.set_last_vote(signed_vote);
+            }
+
+            decide(co, state, metrics).await?;
+
+            Ok(())
+        }
+
+        DriverOutput::ScheduleTimeout(timeout) => {
+            info!(round = %timeout.round, step = ?timeout.kind, "Scheduling timeout");
+
+            perform!(co, Effect::ScheduleTimeout(timeout, Default::default()));
+
+            Ok(())
+        }
+
+        DriverOutput::GetValue(height, round, timeout) => {
+            // Only request values if we're an active validator
+            if state.is_active_validator() {
+                if let Some(full_proposal) =
+                    state.full_proposal_at_round_and_proposer(&height, round, state.address())
+                {
+                    info!(%height, %round, "Using already existing value");
+
+                    let local_value = LocallyProposedValue {
+                        height: full_proposal.proposal.height(),
+                        round: full_proposal.proposal.round(),
+                        value: full_proposal.builder_value.clone(),
+                    };
+
+                    on_propose(co, state, metrics, local_value).await?;
+                } else {
+                    info!(%height, %round, "Requesting value from application");
+
+                    perform!(
+                        co,
+                        Effect::GetValue(height, round, timeout, Default::default())
+                    );
+                }
+            }
+
+            Ok(())
+        }
+    }
+}
+
+async fn extend_vote<Ctx: Context>(co: &Co<Ctx>, vote: Ctx::Vote) -> Result<Ctx::Vote, Error<Ctx>> {
+    let VoteType::Precommit = vote.vote_type() else {
+        return Ok(vote);
+    };
+
+    let NilOrVal::Val(value_id) = vote.value().as_ref().cloned() else {
+        return Ok(vote);
+    };
+
+    let extension = perform!(
+        co,
+
+
+        Effect::ExtendVote(vote.height(), vote.round(), value_id, Default::default()),
+        Resume::VoteExtension(extension) => extension);
+
+    if let Some(extension) = extension {
+        Ok(vote.extend(extension))
+    } else {
+        Ok(vote)
+    }
+}

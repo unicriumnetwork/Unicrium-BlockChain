@@ -1,0 +1,11 @@
+{
+  "name": "dexrium-api",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "node api.cjs"
+  },
+  "dependencies": {
+    "ethers": "6.16.0"
+  }
+}

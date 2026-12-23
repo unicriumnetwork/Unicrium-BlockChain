@@ -1,0 +1,11 @@
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+test/host_test
+test/vectors.txt
+*.bin
+*.csv
+components/ucrust/libucs.a
+rust-ucs/target/
+!partitions.csv

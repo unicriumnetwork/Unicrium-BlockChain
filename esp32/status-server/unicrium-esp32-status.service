@@ -1,0 +1,28 @@
+[Unit]
+Description=Unicrium ESP32 light-client status (signed device reports)
+After=network.target unicrium-rs.service
+
+[Service]
+WorkingDirectory=/opt/unicrium-esp32-status
+ExecStart=/usr/bin/node --max-old-space-size=48 server.cjs
+Environment=PORT=8780
+Restart=always
+RestartSec=5
+StandardOutput=null
+MemoryMax=96M
+Nice=5
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/unicrium-esp32
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

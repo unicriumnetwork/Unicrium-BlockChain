@@ -1,0 +1,21 @@
+[package]
+name = "unicrium-rpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+unicrium-types.workspace = true
+unicrium-storage.workspace = true
+unicrium-mempool.workspace = true
+unicrium-consensus.workspace = true
+unicrium-evm.workspace = true
+alloy-primitives.workspace = true
+jsonrpsee.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32 light client — Unicrium Explorer</title>
+<meta name="description" content="A microcontroller board on home Wi-Fi follows the Unicrium chain and checks every block and a balance itself. Live status.">
+<link rel="stylesheet" href="style.css?v=20261207a"><link rel="icon" href="logo.png">
+<style>
+.pbody{padding:6px 20px 18px;font-size:14px;line-height:1.65}
+.pbody ol{margin:6px 0 10px 20px}.pbody li{margin:4px 0}
+.live{display:flex;align-items:center;gap:10px;padding:14px 20px 4px;font-size:15px}
+.dot{width:12px;height:12px;border-radius:50%;background:#8493b0;flex:none}
+.dot.on{background:#3ddc84;box-shadow:0 0 0 0 rgba(61,220,132,.6);animation:pulse 1.6s infinite}
+.dot.off{background:#ff6b6b}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(61,220,132,.55)}70%{box-shadow:0 0 0 10px rgba(61,220,132,0)}100%{box-shadow:0 0 0 0 rgba(61,220,132,0)}}
+.flash{animation:fl 1s ease-out}
+@keyframes fl{from{background:rgba(61,220,132,.18)}to{background:transparent}}
+.dtable td,.dtable th{white-space:nowrap}
+.tw{overflow-x:auto}
+@media(max-width:560px){.stats{grid-template-columns:1fr!important}.stats .stat .value{font-size:22px}.live{flex-wrap:wrap}.live #ago{flex-basis:100%;padding-left:22px}}
+</style>
+</head>
+<body>
+<script src="app.js?v=20261208a"></script><script>mountChrome("node");</script>
+<div class="wrap">
+<div class="ptitle"><h1 id="h1">ESP32 light client</h1><span class="pill green">Live</span></div>
+
+<div class="panel"><div class="pbody">
+  <p id="intro">An ESP32-S3 microcontroller board (240 MHz, 8 MB RAM, no operating system) on home Wi-Fi follows the Unicrium chain and checks every new block itself. It checks the block hash, the validators' signatures and the balance proof. The list of validators still comes from the server and is not proven yet.</p>
+</div></div>
+
+<div class="panel">
+  <div class="live"><span class="dot" id="dot"></span><b id="state">Loading…</b><span class="muted" id="ago"></span></div>
+  <div class="stats" style="padding:8px 20px 18px">
+    <div class="stat"><div class="label">Last verified block</div><div class="value" id="s-block">…</div><div class="sub" id="s-match"></div></div>
+    <div class="stat"><div class="label">Signatures checked</div><div class="value" id="s-sig">…</div><div class="sub" id="s-power"></div></div>
+    <div class="stat"><div class="label">Time on the device</div><div class="value" id="s-ms">…</div><div class="sub">fetch + verify, per block</div></div>
+    <div class="stat"><div class="label" id="l-bal">Verified balance</div><div class="value" id="s-bal">…</div><div class="sub" id="s-addr"></div></div>
+  </div>
+  <div class="kv" id="kv"></div>
+</div>
+
+<div class="panel"><div class="panel-head"><h2>Recent blocks verified by the device</h2></div>
+  <div class="tw"><table class="dtable"><thead><tr><th>Block</th><th>Hash</th><th>Signatures</th><th>Power signed</th><th>On device</th><th>Same as chain</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody></table></div>
+</div>
+
+<div class="panel"><div class="panel-head"><h2>What the device checks</h2></div><div class="pbody">
+  <ol>
+    <li><b>The block is the one the validators signed.</b> It hashes the block header itself (keccak256) and checks the Ed25519 signatures in the commit certificate. Signers must hold more than 2/3 of the voting power.</li>
+    <li><b>Changes of the validator set.</b> It starts from one built-in trusted block and the validator list the server gives for it. A new validator set is accepted only if validators it already trusts, holding more than 1/3 of their power, signed too (the Tendermint rule).</li>
+    <li><b>The balance is in that block's state.</b> The account comes with a Merkle-Patricia proof that must hash up to the state root of the verified header.</li>
+  </ol>
+  <p><b>Gateways.</b> The device reaches the network through the light validator gateway of a public sentry node (Germany or the US, TCP port 27300). The gateway streams commits, rounds, votes and proposals with their witnesses, and relays the device's signed votes and proposals unchanged; it cannot forge or alter them.</p>
+  <p>Each result is sent here signed with the device's own Ed25519 key, made on the device at first boot. This server accepts only registered device keys and compares each reported block hash with its own node: <span class="green">✓</span> means they match.</p>
+  <p class="muted" style="font-size:13px">Firmware in C (ESP-IDF). The verification code is a port of the node's own light-client crate and is tested against live blocks plus forged signatures, fake validator sets and tampered proofs. Want to run a full node instead? See <a href="node.html">Run a node</a>.</p>
+</div></div>
+</div>
+<script>
+(function(){
+  const $=s=>document.querySelector(s);
+  const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const fmt=n=>Number(n).toLocaleString("en-US");
+  const ago=ms=>{const s=Math.max(0,Math.round(ms/1000));return s<60?s+" s ago":s<3600?Math.round(s/60)+" min ago":Math.round(s/3600)+" h ago";};
+  const dur=s=>s<3600?Math.round(s/60)+" min":s<86400?(s/3600).toFixed(1)+" h":(s/86400).toFixed(1)+" days";
+  const sig=r=>r>=-60?"good":r>=-72?"fair":"weak";
+  let last=0;
+  async function tick(){
+    let d;
+    try{ d=await (await fetch("/esp32-api/status",{cache:"no-store"})).json(); }catch(e){ $("#state").textContent="Status service unreachable"; return; }
+    const dev=d.devices[0];
+    if(!dev||!dev.history.length){ $("#state").textContent="Waiting for the first report"; return; }
+    const h=dev.history[0];
+    $("#dot").className="dot "+(dev.online?"on":"off");
+    $("#state").textContent=(dev.online?"Online, verifying blocks":"Offline")+" — "+dev.name;
+    $("#ago").textContent="last report "+ago(d.now-h.received);
+    $("#s-block").innerHTML='<a href="block.html?id='+h.block+'">#'+fmt(h.block)+'</a>';
+    $("#s-match").innerHTML=h.match===true?'<span class="green">✓ same hash as the chain</span>':h.match===false?'<span class="red">✗ differs from the chain</span>':"chain check pending";
+    $("#s-sig").textContent=h.signers;
+    $("#s-power").textContent=(100*h.signed/h.total).toFixed(2)+"% of voting power (needs > 66.67%)";
+    $("#s-ms").textContent=h.ms+" ms";
+    const val=h.role==="validator";
+    if(val){
+      $("#h1").textContent="ESP32 validator";
+      $("#intro").textContent="An ESP32-S3 microcontroller board (240 MHz, 8 MB RAM, no operating system) on home Wi-Fi takes part in Unicrium consensus with its own key and keeps no chain data. It connects to a node's light validator gateway, checks every commit certificate and vote signature itself, re-executes every proposed block (all transactions, in revm on the board, from a witness of the parent state) and signs its prevotes and precommits by the Tendermint rules. The gateway only relays: it cannot forge or change the device's votes.";
+    }
+    $("#l-bal").textContent=val?"Votes signed":"Verified balance";
+    if(val){
+      $("#s-bal").textContent=fmt(h.prevotes+h.precommits);
+      $("#s-addr").textContent=fmt(h.prevotes)+" prevotes · "+fmt(h.precommits)+" precommits"+(h.can_vote?"":" · waiting");
+      if(dev.stake&&dev.stake.windowEligible){$("#s-match").innerHTML='<span class="green">✓ same hash as the chain</span> · in '+(100*dev.stake.windowSigned/dev.stake.windowEligible).toFixed(0)+"% of on-chain signer lists";}
+    }else{
+      $("#s-bal").textContent=fmt(h.balance.split(".")[0])+"."+h.balance.split(".")[1].slice(0,2)+" UNM";
+      $("#s-addr").innerHTML='Merkle proof OK · <a class="mono" href="address.html?a='+esc(h.address)+'">'+esc(h.address.slice(0,8)+"…"+h.address.slice(-4))+'</a>';
+    }
+    $("#state").textContent=(dev.online?(val?"Online, validating":"Online, verifying blocks"):"Offline")+" — "+dev.name;
+    $("#kv").innerHTML=(val?[
+      ["Validator address",'<span class="mono" style="word-break:break-all">'+esc(h.address)+"</span>"],
+      ["Signed blocks on chain",dev.stake?'<span style="word-break:normal"><b class="green">'+fmt(dev.stake.windowSigned)+" of "+fmt(dev.stake.windowEligible)+"</b> in the current liveness window ("+(dev.stake.windowEligible?(100*dev.stake.windowSigned/dev.stake.windowEligible).toFixed(1):"0")+"%; below 10% over 500+ blocks means jail). Counted from the signer lists the proposers put in each block.</span>":"…"],
+      ["Stake",dev.stake?fmt(dev.stake.staked)+" UNM · "+(dev.stake.jailed?'<span class="red">jailed</span>':'<span class="green">active</span>')+' · staker <a class="mono" href="address.html?a='+esc(dev.stake.staker)+'">'+esc(dev.stake.staker.slice(0,8)+"…"+dev.stake.staker.slice(-4))+"</a>":"…"],
+      ["Blocks re-executed on the device",h.executed!==undefined?'<span style="word-break:normal"><b class="green">'+fmt(h.executed)+"</b> since boot, state and staking roots matched"+(h.exec_failed?' · <span class="red">'+fmt(h.exec_failed)+" not accepted</span>":"")+" · last one "+fmt(h.exec_ms)+" ms. Every transaction runs in revm on the board from a witness of the parent state (trie nodes checked against the parent's state root).</span>":"…"],
+      ["Blocks proposed",h.proposed!==undefined?'<span style="word-break:normal">'+fmt(h.proposed)+" since boot · "+fmt(h.dry_proposals||0)+" test proposals signed (the gateway builds the block, the device re-executes it and signs; tests are checked but not published). With 0.12% of the voting power its turn comes rarely.</span>":"…"],
+      ["Votes relayed to the network",fmt(h.published)+(h.refused?' · <span class="muted">'+fmt(h.refused)+" refused by the gateway</span>":"")],
+    ]:[]).concat([
+      ["Device key (Ed25519)",'<span class="mono" style="word-break:break-all">'+esc(dev.pubkey)+"</span>"],
+      ["Blocks verified since boot",fmt(h.verified)+(h.rejected?' · <span class="red">'+fmt(h.rejected)+" rejected</span>":" · 0 rejected")],
+      ["Uptime",dur(h.uptime)],
+      ["Trusted anchor block",'<a href="block.html?id='+h.anchor+'">#'+fmt(h.anchor)+"</a>"],
+      ["Wi-Fi signal",h.rssi+" dBm ("+sig(h.rssi)+")"],
+      ["Free memory",fmt(h.heap)+" KB internal · "+fmt(h.psram)+" KB PSRAM"],
+      ["Firmware",esc(h.fw)],
+      ["Reports received",fmt(dev.reports)],
+    ]).map(([k,v])=>'<div class="k">'+k+'</div><div class="v">'+v+"</div>").join("");
+    $("#rows").innerHTML=dev.history.slice(0,20).map((r,i)=>'<tr'+(i===0&&r.block!==last&&last?' class="flash"':"")+'><td><a href="block.html?id='+r.block+'">'+fmt(r.block)+'</a></td><td class="mono">'+esc(r.hash.slice(0,10)+"…"+r.hash.slice(-6))+"</td><td>"+r.signers+"</td><td>"+(100*r.signed/r.total).toFixed(2)+"%</td><td>"+r.ms+" ms</td><td>"+(r.match===true?'<span class="green">✓</span>':r.match===false?'<span class="red">✗</span>':"…")+"</td></tr>").join("");
+    last=h.block;
+  }
+  tick(); setInterval(tick,5000);
+})();
+</script>
+</body>
+</html>

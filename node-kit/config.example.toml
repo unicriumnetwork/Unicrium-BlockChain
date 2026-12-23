@@ -1,0 +1,18 @@
+# Unicrium full node. Copy to config.toml. Paths are relative to this folder: always start the node from here.
+data_dir = "./unicrium-data"
+rpc_addr = "127.0.0.1:8545"                 # JSON-RPC, this machine only
+p2p_addr = "/ip4/0.0.0.0/tcp/30303"
+bootnodes = [
+  "/ip4/94.130.73.107/tcp/30313/p2p/12D3KooWGA33Pxx1XbELzHQcJmAbpfVNMxwrx8TtR3HG5gmVPoJy",
+  "/ip4/5.161.227.21/tcp/30313/p2p/12D3KooWRWcu4mZPDW292sHBiEzgLCe8GxiNSswfwTD26wQwbXVE"
+]
+validator = false                           # legacy PoS flag, keep false
+genesis = "./genesis.json"
+consensus = "bft"
+
+[bft]
+validator = false                           # true = sign blocks with ./unicrium-data/consensus.key (register it first)
+listen_addr = "/ip4/0.0.0.0/tcp/27000"
+persistent_peers = ["/ip4/94.130.73.107/tcp/27100", "/ip4/5.161.227.21/tcp/27100"]
+max_idle_secs = 60
+moniker = "my-unicrium-node"

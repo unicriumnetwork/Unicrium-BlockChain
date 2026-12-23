@@ -1,0 +1,9 @@
+{
+  "chainId": 592013,
+  "NFTCollectionFactory": "0x08aE791C7Fe17972ecB7cCE56d7Bfd1710a466d5",
+  "implementation": "0x3812149Ca58d3F36818619824Db3081fe798e560",
+  "block": 373932,
+  "tx": "0x7e4000b1cb41839c5ef0129bba8b15ea17802d5e44bfc6acaef95d515641668b",
+  "evmVersion": "london",
+  "deployedAt": "2026-11-28T07:24:31.048Z"
+}

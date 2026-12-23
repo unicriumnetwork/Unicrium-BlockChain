@@ -1,0 +1,32 @@
+menu "Unicrium light client"
+    config UNICRIUM_RPC_URL
+        string "RPC URL (untrusted)"
+        default "http://192.168.1.10:8545"
+    config UNICRIUM_ANCHOR_HEIGHT
+        int "Trusted anchor block height"
+        default 1128490
+    config UNICRIUM_ANCHOR_HASH
+        string "Trusted anchor block hash"
+        default "0x08e4b00940cff82749cc7f6959adf9f772468d2fa2c3c8f4657c57b66961a08b"
+    config UNICRIUM_WATCH_ADDRESS
+        string "Account to watch"
+        default "0x00000000000000000000000000000000000000fc"
+    config UNICRIUM_LED_GPIO
+        int "WS2812 RGB LED GPIO (-1 = none)"
+        default 48
+    config UNICRIUM_REPORT_URL
+        string "Status report URL (empty = off)"
+        default ""
+    config UNICRIUM_POLL_SECONDS
+        int "Seconds between checks"
+        default 10
+    config UNICRIUM_VALIDATOR
+        bool "Validator mode (vote through a light validator gateway)"
+        default y
+    config UNICRIUM_GATEWAYS
+        string "Gateways host:port, comma-separated, tried in order"
+        default "94.130.73.107:27300,5.161.227.21:27300"
+    config UNICRIUM_SHADOW
+        bool "Run the voting rules even when not in the validator set (testing)"
+        default y
+endmenu

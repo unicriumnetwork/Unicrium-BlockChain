@@ -1,0 +1,9 @@
+target/
+**/*.rs.bk
+*.bak*
+*.log
+# node data and private keys: never commit these
+unicrium-data*/
+*.key
+.env
+/config.toml
