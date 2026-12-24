@@ -78,10 +78,10 @@ pub const MAX_BLOCK_TIME_SECS: u64 = 15;
 /// at 0x…0d01 and the EIP-8355 ones at 0x12–0x14 (crates/evm/src/pq.rs). Every validator must run a binary with this value before the
 /// chain reaches it; older binaries would compute a different result for calls to that address.
 /// Devnet/test builds may set UNICRIUM_PQ_FORK_HEIGHT_DEVNET at compile time (scripts/pq-localnet.sh);
-/// release builds must not: the mainnet height is the literal below.
+/// release builds must not: the height for the public network (chain 592013) is the literal below.
 pub const PQ_FORK_HEIGHT: u64 = match option_env!("UNICRIUM_PQ_FORK_HEIGHT_DEVNET") {
     Some(s) => parse_height(s),
-    None => 1_070_000, // mainnet activation (scheduled 2026-12-05 at head 1_057_687, ~37 h at 11 s/block)
+    None => 1_070_000, // public network activation (scheduled 2026-12-05 at head 1_057_687, ~37 h at 11 s/block)
 };
 
 /// Hard fork "FAIR-1": from this block on
@@ -94,7 +94,7 @@ pub const PQ_FORK_HEIGHT: u64 = match option_env!("UNICRIUM_PQ_FORK_HEIGHT_DEVNE
 /// Devnet/test builds may set UNICRIUM_FAIR_FORK_HEIGHT_DEVNET at compile time; release builds must not.
 pub const FAIR_FORK_HEIGHT: u64 = match option_env!("UNICRIUM_FAIR_FORK_HEIGHT_DEVNET") {
     Some(s) => parse_height(s),
-    None => 1_100_000, // mainnet activation (scheduled 2026-12-09 at head 1_089_518, ~29 h at 9.9 s/block)
+    None => 1_100_000, // public network activation (scheduled 2026-12-09 at head 1_089_518, ~29 h at 9.9 s/block)
 };
 /// FAIR-1 downtime rule: judged every 1,000 blocks; needs at least 500 blocks in the set; jailed when it
 /// signed fewer than 10% of them (low on purpose: a slow but live validator is not always in the certificate).
@@ -109,7 +109,7 @@ pub const FAIR_MIN_SIGNED_PCT: u64 = 10;
 /// Devnet/test builds may set UNICRIUM_FUND_FORK_HEIGHT_DEVNET at compile time; release builds must not.
 pub const FUND_FORK_HEIGHT: u64 = match option_env!("UNICRIUM_FUND_FORK_HEIGHT_DEVNET") {
     Some(s) => parse_height(s),
-    None => 1_117_000, // mainnet (rescheduled 2026-12-12 at head 1_114_200, ~7.5 h at 9.6 s/block; 1_112_000 passed unused)
+    None => 1_117_000, // public network (rescheduled 2026-12-12 at head 1_114_200, ~7.5 h at 9.6 s/block; 1_112_000 passed unused)
 };
 /// FUND-1 recipients: treasury, 0x5cC6…, 0xd332…. The first also gets the wei left over by the division.
 pub const FUND_RECIPIENTS: [Address; 3] = [

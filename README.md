@@ -2,14 +2,14 @@
 
 An EVM-compatible Layer 1 blockchain written in Rust, with BFT finality and an open validator set.
 
-- **Chain ID:** 592013
-- **Coin:** UNM (18 decimals)
+- **Chain ID:** 592013 (public test network)
+- **Coin:** UNM (18 decimals, test coin without market value)
 - **RPC:** `https://rpc.unicrium.network` (WebSocket: `wss://rpc.unicrium.network`)
 - **Explorer and docs:** <https://unicrium.network/explorer/>
 - **Run a node:** <https://unicrium.network/explorer/node.html>
 
-Unicrium is young and experimental. It has had no external security audit. Do not put funds on it that you
-cannot afford to lose.
+**This is a public test network.** UNM on it is a test coin: it has no market price, it is not for sale, and balances
+may change with a new genesis. The software is young and has had no external security audit.
 
 ## What is in it
 
@@ -21,7 +21,7 @@ cannot afford to lose.
 - **Post-quantum signature checks:** precompiles for ML-DSA (FIPS 204).
 - **State sync:** a new node starts from a checked snapshot instead of replaying the whole chain.
 - **Light clients:** checks of block signatures and balance proofs, small enough for a microcontroller. The `esp32/`
-  firmware follows the chain on an ESP32-S3 and can vote as a validator through a gateway node; its first own block on the live chain is
+  firmware follows the chain on an ESP32-S3 and can vote as a validator through a gateway node; its first own block on the public test network is
   [1,227,722](https://unicrium.network/explorer/block.html?id=1227722). One limit today: the validator set comes from the
   server and is not proven, so the client still trusts its server for that.
 - **DexriumSwap:** the exchange and NFT market that runs on the chain, in `dexriumswap/`.
@@ -44,10 +44,10 @@ cannot afford to lose.
 | `crates/explorer` | Indexer and API behind the block explorer |
 | `dexriumswap/` | [DexriumSwap](dexriumswap/README.md): contracts, API and website |
 | `esp32/` | ESP32-S3 light client and validator firmware |
-| `node-kit/` | Example configuration and snapshot start scripts for the live network |
+| `node-kit/` | Example configuration and snapshot start scripts for the public test network |
 | `scripts/` | Local test networks |
 | `third_party/malachite` | Malachite with Unicrium's changes ([list](third_party/malachite/UNICRIUM-CHANGES.md)) |
-| `genesis.json` | Genesis of the live network |
+| `genesis.json` | Genesis of the public test network |
 
 ## Build
 
