@@ -1,0 +1,23 @@
+[package]
+name = "pqb"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ML-DSA speed test for the ESP32-S3 (see bench.c)"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+host = []
+
+[dependencies]
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
+codegen-units = 1
+
+[workspace]
