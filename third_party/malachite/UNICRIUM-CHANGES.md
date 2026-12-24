@@ -12,4 +12,4 @@ Unicrium changed these files (each one carries a notice at the top):
 | `engine/src/consensus.rs` | When the WAL replay delay ends during a sync delivery, sync is told to request that height again. |
 | `network/src/lib.rs` | On Android a fixed DNS resolver configuration is used, because there is no `/etc/resolv.conf`. |
 | `core-consensus/src/handle/driver.rs` | A validator that decides on the precommits of others still casts its own missing precommit, so slower validators appear in commit certificates. |
-| `app-channel/src/msgs.rs`, `network/src/lib.rs` | `NetworkMsg::PublishConsensusMsg` publishes a vote that was signed by another device (used by the light validator gateway). |
+| `app-channel/src/msgs.rs`, `engine/src/network.rs` | `NetworkMsg::RelayVote` and `RelayProposal` publish messages signed by a validator that is not on the network and deliver them to the node's own consensus (used by the light validator gateway). |

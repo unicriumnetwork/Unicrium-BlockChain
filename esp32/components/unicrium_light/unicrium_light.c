@@ -304,6 +304,32 @@ size_t ul_vote_sign_bytes(const ul_vote *v, uint8_t out[80]) {
     return n + 20;
 }
 
+size_t ul_proposal_sign_bytes(uint64_t height, uint32_t round, const uint8_t value_id[32], const uint8_t *block,
+                              size_t block_len, const uint8_t address[20], uint8_t *out) {
+    uint8_t lenbuf[10];
+    size_t inner = 32 + block_len, n = 0;
+    if (height) {
+        out[n++] = 0x08;
+        n += push_varint(out + n, height);
+    }
+    if (round) {
+        out[n++] = 0x10;
+        n += push_varint(out + n, round);
+    }
+    out[n++] = 0x1a; /* value: Value { value = id | block } */
+    n += push_varint(out + n, 1 + push_varint(lenbuf, inner) + inner);
+    out[n++] = 0x0a;
+    n += push_varint(out + n, inner);
+    memcpy(out + n, value_id, 32);
+    n += 32;
+    memcpy(out + n, block, block_len);
+    n += block_len;
+    /* pol_round (field 4) is left out: a new value has none */
+    out[n++] = 0x2a, out[n++] = 22, out[n++] = 0x0a, out[n++] = 20; /* validator_address: Address { value } */
+    memcpy(out + n, address, 20);
+    return n + 20;
+}
+
 size_t ul_precommit_sign_bytes(uint64_t height, uint32_t round, const uint8_t value_id[32], const uint8_t address[20],
                                uint8_t out[80]) {
     ul_vote v = {.type = 1, .height = height, .round = round, .has_value = 1};

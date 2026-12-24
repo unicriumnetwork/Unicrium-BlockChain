@@ -65,8 +65,9 @@ rounds, proposal headers and votes, and relays the device's signed votes unchang
 On the device (`main/validator.c`): anchor-based commit verification, proposal header checks
 (hash, height, parent), lazy vote signature checks, Tendermint prevote/precommit/lock rules, a
 height/round/step signing guard and a height mark in flash (no second signature at a height after a
-reboot), and re-execution of every proposed block before voting (next section). Its own proposals are
-experimental and have not yet produced a block on the live chain. The link to the gateway is plain TCP
+reboot), and re-execution of every proposed block before voting (next section). In its own rounds it
+executes a block built by the gateway and signs both the block parts and the `Proposal` message; the first such block on
+the live chain is 1,227,722 (24 December 2026). The link to the gateway is plain TCP
 and the device trusts the gateway for the validator sets, so use your own gateway or one you trust.
 
 ## Re-executing blocks (crates/stateless)

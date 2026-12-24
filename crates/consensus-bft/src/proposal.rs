@@ -100,3 +100,28 @@ impl Protobuf for Proposal {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ValueId;
+    use sha2::{Digest, Sha256};
+
+    /// The ESP32 firmware builds these bytes itself (ul_proposal_sign_bytes, esp32/test/proposal_bytes.c checks
+    /// the same two hashes): a change of the encoding here must fail this test.
+    #[test]
+    fn sign_bytes_are_what_the_firmware_builds() {
+        let block: Vec<u8> = (0..5000usize).map(|i| ((i * 7) & 255) as u8).collect();
+        let addr: [u8; 20] = std::array::from_fn(|i| i as u8);
+        for (round, len, want) in [
+            (3, 5068, "9e8fd4b62f4b179f6b90d41f61cc1dcbf5cbef3a27385df6c5c97db339728851"),
+            (0, 5066, "bd9b5b9684e96693c1628eb92f6685e51de48bdc01d5ef46bb0986cc3fc7e7ff"),
+        ] {
+            let value = Value::new(ValueId::new([0xab; 32]), block.clone().into());
+            let p = Proposal::new(Height::new(1_226_242), Round::new(round), value, Round::Nil, Address::new(addr));
+            let sb = p.to_sign_bytes();
+            assert_eq!(sb.len(), len);
+            assert_eq!(hex::encode(Sha256::digest(&sb)), want);
+        }
+    }
+}

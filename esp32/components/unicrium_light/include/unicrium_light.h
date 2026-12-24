@@ -104,6 +104,12 @@ typedef struct {
 /* The bytes a validator signs for a vote; returns the length (<= 80). */
 size_t ul_vote_sign_bytes(const ul_vote *v, uint8_t out[80]);
 
+/* The bytes a proposer signs for a new value (no proof-of-lock round): protobuf Proposal { height, round,
+ * value = value id | block, validator address }. out needs block_len + UL_PROPOSAL_OVERHEAD bytes. */
+#define UL_PROPOSAL_OVERHEAD 96
+size_t ul_proposal_sign_bytes(uint64_t height, uint32_t round, const uint8_t value_id[32], const uint8_t *block,
+                              size_t block_len, const uint8_t address[20], uint8_t *out);
+
 /* Decode vote sign bytes; fails unless buf is exactly the canonical encoding of the result. */
 int ul_decode_vote(const uint8_t *buf, size_t len, ul_vote *v);
 

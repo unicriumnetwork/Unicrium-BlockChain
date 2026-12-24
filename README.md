@@ -21,9 +21,9 @@ cannot afford to lose.
 - **Post-quantum signature checks:** precompiles for ML-DSA (FIPS 204).
 - **State sync:** a new node starts from a checked snapshot instead of replaying the whole chain.
 - **Light clients:** checks of block signatures and balance proofs, small enough for a microcontroller. The `esp32/`
-  firmware follows the chain on an ESP32-S3 and can vote as a validator through a gateway node. Two limits today: the
-  validator set comes from the server and is not proven, so the client still trusts its server for that; and the
-  device's own block proposals have not yet produced a block on the live chain.
+  firmware follows the chain on an ESP32-S3 and can vote as a validator through a gateway node; its first own block on the live chain is
+  [1,227,722](https://unicrium.network/explorer/block.html?id=1227722). One limit today: the validator set comes from the
+  server and is not proven, so the client still trusts its server for that.
 - **DexriumSwap:** the exchange and NFT market that runs on the chain, in `dexriumswap/`.
 
 ## Layout
@@ -109,6 +109,9 @@ It needs `curl` and Python 3 with `eth-account` (`pip install eth-account`).
 
 This starts four validators on localhost, stops one, checks that the others keep finalizing blocks and that the
 stopped one catches up. Use a release build: Malachite's debug assertions can stop a debug build.
+
+`scripts/gateway-localnet.sh` does the same for a validator without a node behind a light validator gateway (it also
+needs Node.js and ethers).
 
 ## Economics
 

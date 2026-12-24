@@ -10,15 +10,14 @@
  *   - checks each proposal's header (hash = value id, height, parent = the last committed block);
  *   - checks every vote signature before counting it;
  *   - prevotes and precommits by the Tendermint rules (locking, POL rounds, timeouts) and signs with a
- *     key that never leaves it. In its own rounds it checks and signs a block built by the gateway
- *     (experimental: no such block has been accepted on the live chain yet);
+ *     key that never leaves it. In its own rounds it executes and signs a block built by the gateway;
  *   - never signs two different votes for the same height/round/step, never goes back, and keeps a
  *     height mark in flash so a reboot cannot make it sign again at a height it may have signed.
  * The gateway relays the device's votes unchanged; it cannot forge or alter them, only withhold.
  * Every proposed block is executed again on the device from a witness (components/ucrust).
  *
  * Known limits: the validator sets come from the gateway and are not proven against the chain state, so
- * the device trusts its gateway for them; and its lock is forgotten when the gateway connection restarts.
+ * the device trusts its gateway for them.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -75,6 +74,9 @@ static struct {
     uint32_t R;
     int step; /* 0 = waiting for a proposal, 1 = prevoted, 2 = precommitted */
     int64_t round_start, any_quorum_at;
+    /* the lock belongs to lock_h; it survives a reconnect to the same or another gateway */
+    uint64_t lock_h;
+    int32_t lock_r;
     int32_t locked_round;
     uint8_t locked[32];
     ul_validator vset[MAXV];
@@ -98,8 +100,16 @@ static struct {
 
     unsigned commits, rejected, signed_pv, signed_pc, late_pc, published, refused, in_cert, abstain;
     unsigned executed, exec_failed, proposed, dry_proposals;
-    uint8_t prop_signed[MAXR];      /* proposals this device signed at the current height, per round */
-    uint8_t prop_signed_vid[MAXR][32];
+    /* proposal guard: the last (height, round) this device proposed in, and what. Never cleared: another
+     * gateway builds another block, and two signed proposals for one round would be double signing. */
+    uint64_t pH;
+    uint32_t pR;
+    uint8_t p_vid[32], p_hash[32]; /* the block's hash, and the hash of the exact bytes signed */
+
+    /* what the gateway says was decided at H */
+    int dec_has;
+    uint32_t dec_r;
+    uint8_t dec_vid[32];
     int exec_ms;
     uint8_t vstaker[MAXV][20];
     uint8_t taddr[UL_MAX_VALIDATORS][20]; /* addresses of the trusted (tip) set */
@@ -124,6 +134,7 @@ static size_t n_tip_sigs;
 static uint8_t commit_checked[UL_MAX_SIGS]; /* which signatures of the last verified certificate were checked */
 static int64_t prop_rx[MAXR]; /* when each round's proposal arrived (latency logs) */
 static int gw_old;           /* the connected gateway speaks an older protocol */
+static uint32_t gw_proto;    /* its protocol version: from 4 on it takes the signed Proposal message */
 
 /* contract bytecode by keccak: the gateway sends each code once per connection, witnesses carry none */
 #define MAX_CODES 96
@@ -230,6 +241,8 @@ static void load_keys(void) {
     S.sH = S.hmark;
     S.sR = UINT32_MAX;
     S.sS = 3;
+    S.pH = S.hmark;
+    S.pR = UINT32_MAX;
 }
 
 static int raise_hmark(uint64_t h) {
@@ -329,8 +342,28 @@ static int has_quorum(slot_t (*v)[MAXV], uint32_t r, int want, const uint8_t *va
 
 /* ------------------------------------------------------------------ the state machine */
 
+/* The lock only moves forward: old votes replayed after a reconnect must not undo it. */
+static void set_lock(uint32_t r, const uint8_t *vid) {
+    if (S.H < S.lock_h || (S.H == S.lock_h && (int32_t)r < S.lock_r)) return;
+    memcpy(S.locked, vid, 32);
+    S.locked_round = (int32_t)r;
+    S.lock_h = S.H, S.lock_r = (int32_t)r;
+}
+
 static void tick(void) {
     if (!S.synced || !S.can_vote || !S.H) return;
+    if (S.H < S.sH) return; /* a gateway that is behind: we have already signed at a later height */
+    /* decided before we precommitted (we are slower): sign the decided value's precommit, so the
+     * certificate can still include us, but only when the validators' own precommits prove the decision */
+    if (S.dec_has && !(S.me >= 0 && S.pc[S.dec_r][S.me].has)) {
+        int known = 0;
+        for (int k = 0; k < MAXR; k++) known |= S.prop[k].has && S.prop[k].ok && !memcmp(S.prop[k].vid, S.dec_vid, 32);
+        if (known && has_quorum(S.pc, S.dec_r, 1, S.dec_vid)) {
+            S.dec_has = 0;
+            set_lock(S.dec_r, S.dec_vid);
+            if (sign_vote(1, S.dec_r, S.dec_vid) == 0) S.late_pc++;
+        }
+    }
     uint32_t r = S.R;
     if (r >= MAXR) return;
     /* The round clock starts with the first sign that the validators are in this round (a vote
@@ -363,8 +396,7 @@ static void tick(void) {
     }
     if (S.step == 1) {
         if (S.prop[r].has && S.prop[r].ok && has_quorum(S.pv, r, 1, S.prop[r].vid)) {
-            memcpy(S.locked, S.prop[r].vid, 32);
-            S.locked_round = (int32_t)r;
+            set_lock(r, S.prop[r].vid);
             sign_vote(1, r, S.prop[r].vid);
             S.step = 2;
         } else if (has_quorum(S.pv, r, 0, NULL)) {
@@ -388,10 +420,10 @@ static void start_height(uint64_t h, const ul_validator *next, size_t n_next, ui
     S.step = 0;
     S.round_start = 0;
     S.any_quorum_at = 0;
-    S.locked_round = -1;
+    S.locked_round = h == S.lock_h && h ? S.lock_r : -1; /* same height again (reconnect): the lock holds */
+    S.dec_has = 0;
     memset(S.prop, 0, sizeof S.prop);
     memset(prop_rx, 0, sizeof prop_rx);
-    memset(S.prop_signed, 0, sizeof S.prop_signed);
     memset(S.pv, 0, sizeof S.pv);
     memset(S.pc, 0, sizeof S.pc);
     S.nv = n_next > MAXV ? MAXV : n_next;
@@ -419,8 +451,12 @@ static void start_height(uint64_t h, const ul_validator *next, size_t n_next, ui
     int k = n_future;
     n_future = 0;
     for (int i = 0; i < k; i++) {
-        handle_frame(future[i][0], future[i] + 1, future_len[i] - 1);
-        free(future[i]);
+        /* take it out first: handling it may keep it again (still early), in this slot or a lower one */
+        uint8_t *f = future[i];
+        size_t l = future_len[i];
+        future[i] = NULL;
+        handle_frame(f[0], f + 1, l - 1);
+        free(f);
     }
 }
 
@@ -701,6 +737,7 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t n) {
     switch (type) {
     case F_HELLO:
         if (n >= 20 && be32(p + 16) >= 3) {
+            gw_proto = be32(p + 16);
             printf("gateway: chain %llu, head %llu, protocol %u\n", (unsigned long long)be64(p), (unsigned long long)be64(p + 8),
                    (unsigned)be32(p + 16));
         } else {
@@ -743,6 +780,7 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t n) {
         const uint8_t *wit = blk + lb + 4;
         if (S.synced && h == S.H + 1) return keep_future(type, p, n);
         if (!S.synced || h != S.H || r >= MAXR) return;
+        if (S.pH == h && S.pR == r && S.prop[r].has && !memcmp(S.p_vid, vid, 32)) return; /* our own: already executed */
         ul_header hd;
         int ok = valid && !ul_decode_header(p + 73, lh, &hd) && !memcmp(hd.hash, vid, 32) && hd.number == S.H &&
                  !memcmp(hd.parent_hash, S.tip_hash, 32);
@@ -785,12 +823,9 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t n) {
         uint64_t h = be64(p);
         uint32_t r = be32(p + 8);
         const uint8_t *vid = p + 12;
-        if (!S.synced || h != S.H || !S.can_vote || r >= MAXR || (S.me >= 0 && S.pc[r][S.me].has)) return;
-        /* decided before we precommitted (we are slower): sign the decided value's precommit if
-         * its header checked out, so the certificate can still include us */
-        int known = 0;
-        for (int k = 0; k < MAXR; k++) known |= S.prop[k].has && S.prop[k].ok && !memcmp(S.prop[k].vid, vid, 32);
-        if (known && sign_vote(1, r, vid) == 0) S.late_pc++;
+        if (!S.synced || h != S.H || r >= MAXR) return;
+        S.dec_has = 1, S.dec_r = r; /* tick() checks it against the precommits */
+        memcpy(S.dec_vid, vid, 32);
         break;
     }
     case F_PROPOSE: {
@@ -807,52 +842,64 @@ static void handle_frame(uint8_t type, const uint8_t *p, size_t n) {
         if ((size_t)(n - 73 - lb) < lw) return;
         const uint8_t *wit = blk + lb + 4;
         if (S.synced && h == S.H + 1) return keep_future(type, p, n);
-        if (!S.synced || h != S.H || r >= MAXR || memcmp(proposer, my_addr, 20) || S.me < 0) return;
+        if (!S.synced || h != S.H || h != S.tip + 1 || r >= MAXR || memcmp(proposer, my_addr, 20) || S.me < 0) return;
         if (!dry && !S.can_vote) return;
         if (!dry && S.locked_round >= 0 && memcmp(S.locked, vid, 32)) {
             printf("our proposal turn h=%llu r=%u: locked on another value, not proposing\n", (unsigned long long)h, (unsigned)r);
             return;
         }
-        if (!dry && S.prop_signed[r] && memcmp(S.prop_signed_vid[r], vid, 32)) {
-            printf("guard: refusing a second proposal at h=%llu r=%u\n", (unsigned long long)h, (unsigned)r);
-            return;
-        }
-        if (!execute_proposal(h, r, vid, my_addr, blk, lb, wit, lw)) return;
-        if (!dry && raise_hmark(S.H)) return;
+        if (!dry && gw_proto < 4) return; /* it could not publish what validators need: do not sign for nothing */
+        if (!dry && h < S.sH) return;
         /* app.rs proposal_hash: keccak(height be8 | round be8 (i64) | block JSON) */
-        uint8_t *buf = heap_caps_malloc(16 + lb + 32, MALLOC_CAP_SPIRAM);
+        uint8_t *buf = heap_caps_malloc(lb + UL_PROPOSAL_OVERHEAD, MALLOC_CAP_SPIRAM);
         if (!buf) return;
         for (int i = 0; i < 8; i++) buf[i] = (uint8_t)(h >> (56 - 8 * i)), buf[8 + i] = (uint8_t)((uint64_t)r >> (56 - 8 * i));
         memcpy(buf + 16, blk, lb);
-        uint8_t ph[32], msg[32];
+        uint8_t fin[8 + 4 + 1 + 32 + 64 + 64];
+        size_t fin_len = gw_proto >= 4 ? sizeof fin : sizeof fin - 64;
+        uint8_t ph[32];
         ul_keccak(buf, 16 + lb, ph);
-        if (dry) {
-            static const char tag[] = "unicrium-gateway-dry-run";
-            memcpy(buf, tag, sizeof tag - 1);
-            memcpy(buf + sizeof tag - 1, ph, 32);
-            ul_keccak(buf, sizeof tag - 1 + 32, msg);
-        } else {
-            memcpy(msg, ph, 32);
+        /* the guard compares the exact bytes: other JSON for the same block would be another proposal */
+        if (!dry && (h < S.pH || (h == S.pH && (r < S.pR || (r == S.pR && memcmp(S.p_hash, ph, 32)))))) {
+            printf("guard: refusing a second proposal at h=%llu r=%u\n", (unsigned long long)h, (unsigned)r);
+            free(buf);
+            return;
         }
-        free(buf);
-        uint8_t fin[8 + 4 + 1 + 32 + 64];
+        if (!execute_proposal(h, r, vid, my_addr, blk, lb, wit, lw) || (!dry && raise_hmark(h))) {
+            free(buf);
+            return;
+        }
+        size_t pl = ul_proposal_sign_bytes(h, r, vid, blk, lb, my_addr, buf);
         memcpy(fin, p, 12);
         fin[12] = dry;
         memcpy(fin + 13, vid, 32);
-        crypto_sign_detached(fin + 45, NULL, msg, 32, cons_sk);
-        if (!dry) {
-            S.prop_signed[r] = 1;
-            memcpy(S.prop_signed_vid[r], vid, 32);
+        if (dry) {
+            /* domain-separated: these are no proposal signatures */
+            static const char tag[] = "unicrium-gateway-dry-run";
+            uint8_t t[sizeof tag - 1 + 32], msg[32];
+            memcpy(t, tag, sizeof tag - 1);
+            memcpy(t + sizeof tag - 1, ph, 32);
+            ul_keccak(t, sizeof t, msg);
+            crypto_sign_detached(fin + 45, NULL, msg, 32, cons_sk);
+            ul_keccak(buf, pl, t + sizeof tag - 1);
+            ul_keccak(t, sizeof t, msg);
+            crypto_sign_detached(fin + 109, NULL, msg, 32, cons_sk);
+            S.dry_proposals++;
+        } else {
+            S.pH = h, S.pR = r;
+            memcpy(S.p_vid, vid, 32);
+            memcpy(S.p_hash, ph, 32);
+            crypto_sign_detached(fin + 45, NULL, ph, 32, cons_sk);
+            crypto_sign_detached(fin + 109, NULL, buf, pl, cons_sk);
             S.prop[r].has = 1, S.prop[r].ok = 1, S.prop[r].pol = -1;
             memcpy(S.prop[r].vid, vid, 32);
             prop_rx[r] = now_ms();
             if (r == S.R && !S.round_start) S.round_start = now_ms();
             S.proposed++;
-        } else {
-            S.dry_proposals++;
         }
+        free(buf);
         printf("%s proposal h=%llu r=%u signed\n", dry ? "dry-run" : "OUR", (unsigned long long)h, (unsigned)r);
-        send_frame(D_FIN, fin, sizeof fin);
+        send_frame(D_FIN, fin, fin_len);
         break;
     }
     case F_CODE:
@@ -1001,6 +1048,12 @@ void validator_run(void) {
         led_set(0, 0, 8);
         /* ask for the anchor; until it is verified nothing else is trusted */
         S.synced = 0;
+        /* and nothing of the previous connection's height is used (locks and signing guards stay) */
+        S.H = 0, S.me = -1, S.can_vote = 0;
+        for (int i = 0; i < n_future; i++) free(future[i]);
+        n_future = 0;
+        free(pending_commit);
+        pending_commit = NULL;
         uint8_t get[8];
         for (int i = 0; i < 8; i++) get[i] = (uint8_t)((uint64_t)CONFIG_UNICRIUM_ANCHOR_HEIGHT >> (56 - 8 * i));
         send_frame(D_GET, get, 8);

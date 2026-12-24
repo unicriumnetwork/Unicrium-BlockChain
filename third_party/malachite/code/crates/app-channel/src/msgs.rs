@@ -22,10 +22,10 @@ use malachitebft_engine::network::{
 };
 use malachitebft_engine::util::events::TxEvent;
 
-use crate::app::types::core::{CommitCertificate, Context, Round, ValueId, VoteExtensions};
+use crate::app::types::core::{CommitCertificate, Context, Round, SignedProposal, SignedVote, ValueId, VoteExtensions};
 use crate::app::types::streaming::StreamMessage;
 use crate::app::types::sync::RawDecidedValue;
-use crate::app::types::{LocallyProposedValue, PeerId, ProposedValue, SignedConsensusMsg};
+use crate::app::types::{LocallyProposedValue, PeerId, ProposedValue};
 
 pub type Reply<T> = oneshot::Sender<T>;
 
@@ -439,15 +439,19 @@ impl<Ctx: Context> From<ConsensusMsg<Ctx>> for ConsensusActorMsg<Ctx> {
 pub enum NetworkMsg<Ctx: Context> {
     /// Publish a proposal part to the network, within a stream.
     PublishProposalPart(StreamMessage<Ctx::ProposalPart>),
-    /// Publish a consensus message signed elsewhere (e.g. a vote relayed for a remote validator).
-    PublishConsensusMsg(SignedConsensusMsg<Ctx>),
+    /// Publish a vote signed by a remote validator, and deliver it to this node's own consensus as well.
+    RelayVote(SignedVote<Ctx>),
+    /// Publish a proposal (the signed message and its parts) made by a remote validator, and deliver it
+    /// to this node's own consensus as well.
+    RelayProposal(SignedProposal<Ctx>, Vec<StreamMessage<Ctx::ProposalPart>>),
 }
 
 impl<Ctx: Context> From<NetworkMsg<Ctx>> for NetworkActorMsg<Ctx> {
     fn from(msg: NetworkMsg<Ctx>) -> NetworkActorMsg<Ctx> {
         match msg {
             NetworkMsg::PublishProposalPart(part) => NetworkActorMsg::PublishProposalPart(part),
-            NetworkMsg::PublishConsensusMsg(msg) => NetworkActorMsg::PublishConsensusMsg(msg),
+            NetworkMsg::RelayVote(vote) => NetworkActorMsg::RelayVote(vote),
+            NetworkMsg::RelayProposal(proposal, parts) => NetworkActorMsg::RelayProposal(proposal, parts),
         }
     }
 }

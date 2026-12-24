@@ -22,7 +22,7 @@
 //!               empty if none could be built) — the device re-executes the block with it
 //!   5 VOTE      u32 n | vote sign bytes (protobuf) | signature 64
 //!   6 DECIDED   u64 height | u32 round | value id 32
-//!   7 HELLO     u64 chain id | u64 head | u32 protocol version (3)
+//!   7 HELLO     u64 chain id | u64 head | u32 protocol version (4)
 //!   8 RESULT    u8 ok | message (UTF-8)
 //!  10 CODE      code hash 32 | bytecode — sent once per connection, before the first PROPOSAL or
 //!               PROPOSE that needs it; witnesses carry no bytecode, the device keeps it.
@@ -35,9 +35,13 @@
 //!  16 VOTE      u32 n | vote sign bytes | signature 64
 //!  17 PING      (empty)
 //!  18 GET       u64 height: answered with that height's COMMIT (the device's trusted anchor)
-//!  20 FIN       u64 height | u32 round | u8 dry | value id 32 | signature 64 — Ed25519 over
-//!               keccak(height be8 | round be8 | block JSON) (the Fin part), or over
-//!               keccak("unicrium-gateway-dry-run" | that hash) when dry
+//!  20 FIN       u64 height | u32 round | u8 dry | value id 32 | signature 64 | signature 64
+//!               The first signature is Ed25519 over F = keccak(height be8 | round be8 | block JSON) (the Fin
+//!               part), the second over P = the protobuf `Proposal` { height, round, value = value id | block
+//!               JSON, no pol_round, validator address }: validators need both (ProposalAndParts).
+//!               dry = 1: over keccak(tag | F) and keccak(tag | keccak(P)), tag = "unicrium-gateway-dry-run",
+//!               which are no proposal signatures.
+//!               Protocol 3 devices send only the first signature; that is enough for dry runs only.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,7 +51,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use malachitebft_app_channel::app::events::TxEvent;
 use malachitebft_app_channel::app::types::SignedConsensusMsg;
 use malachitebft_app_channel::NetworkMsg;
-use malachitebft_core_types::{Round, SignedVote};
+use malachitebft_core_types::{Round, SignedProposal, SignedVote};
 use malachitebft_engine::util::events::Event;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -85,7 +89,7 @@ const MAX_CLIENTS_PER_IP: usize = 4;
 const MAX_REPLAY_VOTES: usize = 2048;
 /// A client that takes longer than this to accept a frame is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 const MAX_IN_FRAME: usize = 4096;
 
 /// Frames for the height being decided, replayed to a device that connects mid-height.
@@ -189,6 +193,9 @@ impl Hub {
             if height < r.height || (r.height > 0 && height > r.height + 1) {
                 return;
             }
+            if f[4] == VOTE && r.frames.iter().any(|(_, x)| *x == f) {
+                return;
+            }
             let votes = if f[4] == VOTE { r.frames.iter().filter(|(_, x)| x[4] == VOTE).count() } else { 0 };
             if votes < MAX_REPLAY_VOTES && r.frames.len() < 4096 {
                 r.frames.push((height, f.clone()));
@@ -252,7 +259,8 @@ impl Hub {
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             match ev {
-                Event::Received(SignedConsensusMsg::Vote(sv)) => {
+                // (Published: this node's own votes, if it is a validator itself)
+                Event::Received(SignedConsensusMsg::Vote(sv)) | Event::Published(SignedConsensusMsg::Vote(sv)) => {
                     let h = sv.message.height.as_u64();
                     // The engine reports votes before checking them: pass on only real validators' votes.
                     let addr = sv.message.validator_address.into_inner();
@@ -362,14 +370,16 @@ impl Hub {
 
     /// A device signed the proposal we built for it: check the signature, publish the parts.
     async fn device_fin(&self, payload: &[u8]) -> Result<String, String> {
-        if payload.len() != 8 + 4 + 1 + 32 + 64 {
+        const V3: usize = 8 + 4 + 1 + 32 + 64;
+        if payload.len() != V3 && payload.len() != V3 + 64 {
             return Err("bad FIN frame".into());
         }
         let h = u64::from_be_bytes(payload[..8].try_into().unwrap());
         let r = u32::from_be_bytes(payload[8..12].try_into().unwrap());
         let dry = payload[12] == 1;
         let vid: [u8; 32] = payload[13..45].try_into().unwrap();
-        let sig: [u8; 64] = payload[45..].try_into().unwrap();
+        let sig: [u8; 64] = payload[45..V3].try_into().unwrap();
+        let prop_sig: Option<[u8; 64]> = payload[V3..].try_into().ok();
         // Taken out only once the signature is right: every client sees PROPOSE, so a stranger could
         // otherwise answer first and make the device's own answer fail.
         let (json, dev, was_dry) = self.pending.lock().unwrap().get(&(h, r)).cloned().ok_or("no proposal pending for that round")?;
@@ -388,15 +398,38 @@ impl Hub {
         if pk.verify(&msg, &signature).is_err() {
             return Err("bad proposal signature".into());
         }
+        let addr = Address::from_public_key(&pk);
+        let height = crate::Height::new(h);
+        let round = Round::new(r);
+        let value = CODEC
+            .decode(&json)
+            .map(|b| crate::Value::new(crate::ValueId::new(b.hash().0), json.clone()))
+            .ok_or("undecodable block")?;
+        if value.id.as_bytes() != &vid {
+            return Err("the device signed another value".into());
+        }
+        let proposal = crate::Proposal::new(height, round, value, Round::Nil, addr);
+        let proposal_signature = match prop_sig {
+            Some(s) => {
+                let sb = proposal.to_sign_bytes();
+                let s = Signature::from_bytes(s);
+                let ok = if dry { pk.verify(&dry_hash(&alloy_primitives::keccak256(&sb).0), &s) } else { pk.verify(&sb, &s) };
+                if ok.is_err() {
+                    return Err("bad signature on the Proposal message".into());
+                }
+                Some(s)
+            }
+            None if dry => None,
+            None => return Err("this firmware does not sign the Proposal message: update it".into()),
+        };
         if self.pending.lock().unwrap().remove(&(h, r)).is_none() {
             return Err("that proposal was already answered".into());
         }
         if dry {
-            return Ok(format!("dry-run proposal h={h} r={r} signed correctly (not published)"));
+            let both = if proposal_signature.is_some() { "both signatures" } else { "Fin signature only" };
+            return Ok(format!("dry-run proposal h={h} r={r} signed correctly ({both}, not published)"));
         }
-        let addr = Address::from_public_key(&pk);
-        let height = crate::Height::new(h);
-        let round = Round::new(r);
+        let Some(proposal_signature) = proposal_signature else { return Err("no Proposal signature".into()) };
         let parts = [
             crate::ProposalPart::Init(crate::ProposalInit::new(height, round, Round::Nil, addr)),
             crate::ProposalPart::Data(crate::ProposalData::new(json)),
@@ -407,12 +440,16 @@ impl Hub {
         id.extend_from_slice(&h.to_be_bytes());
         id.extend_from_slice(&r.to_be_bytes());
         let stream_id = StreamId::new(id.into());
-        for (i, p) in parts.iter().enumerate() {
-            let m = StreamMessage::new(stream_id.clone(), i as u64, StreamContent::Data(p.clone()));
-            self.net.send(NetworkMsg::PublishProposalPart(m)).await.map_err(|_| "network closed".to_string())?;
-        }
-        let m = StreamMessage::new(stream_id, parts.len() as u64, StreamContent::Fin);
-        self.net.send(NetworkMsg::PublishProposalPart(m)).await.map_err(|_| "network closed".to_string())?;
+        let mut messages: Vec<_> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| StreamMessage::new(stream_id.clone(), i as u64, StreamContent::Data(p)))
+            .collect();
+        messages.push(StreamMessage::new(stream_id, messages.len() as u64, StreamContent::Fin));
+        self.net
+            .send(NetworkMsg::RelayProposal(SignedProposal::new(proposal, proposal_signature), messages))
+            .await
+            .map_err(|_| "network closed".to_string())?;
         Ok(format!("published the device's proposal h={h} r={r} 0x{}", hex::encode(&vid[..6])))
     }
 
@@ -491,12 +528,13 @@ impl Hub {
         if pk.verify(sb, &signature).is_err() {
             return Err("bad signature".into());
         }
-        // Remember it as a device of ours, unless a client merely repeats a vote it was sent.
-        let echoed = {
-            let vf = frame(VOTE, payload);
-            h <= head || self.replay.lock().unwrap().frames.iter().any(|(_, f)| *f == vf)
-        };
-        if !echoed {
+        let desc_only = format!("{:?} h={h} r={}", vote.typ, vote.round);
+        // A client that merely repeats a vote it was sent is no device of ours, and the vote is already out.
+        let vf = frame(VOTE, payload);
+        if self.replay.lock().unwrap().frames.iter().any(|(_, f)| *f == vf) {
+            return Ok(format!("{desc_only} already known"));
+        }
+        if h > head {
             self.devices.lock().unwrap().insert(addr);
         }
         let desc = format!("{:?} h={h} r={} {}", vote.typ, vote.round, match &vote.value {
@@ -504,7 +542,7 @@ impl Hub {
             malachitebft_core_types::NilOrVal::Val(v) => format!("0x{v}"),
         });
         self.net
-            .send(NetworkMsg::PublishConsensusMsg(SignedConsensusMsg::Vote(SignedVote::new(vote, signature))))
+            .send(NetworkMsg::RelayVote(SignedVote::new(vote, signature)))
             .await
             .map_err(|_| "network closed".to_string())?;
         Ok(desc)

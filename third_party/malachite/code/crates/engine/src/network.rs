@@ -1,3 +1,4 @@
+// Modified by Unicrium (2026): see third_party/malachite/UNICRIUM-CHANGES.md.
 use std::collections::{BTreeSet, HashMap};
 use std::marker::PhantomData;
 
@@ -136,6 +137,8 @@ pub enum State<Ctx: Context> {
         listen_addrs: Vec<Multiaddr>,
         peers: BTreeSet<PeerId>,
         output_port: OutputPort<NetworkEvent<Ctx>>,
+        /// Our own peer id: the sender of what we relay for a validator that is not on the network.
+        local_peer_id: PeerId,
         ctrl_handle: Box<CtrlHandle>,
         recv_task: JoinHandle<()>,
         inbound_requests: HashMap<InboundRequestId, request_response::InboundRequestId>,
@@ -169,6 +172,13 @@ pub enum Msg<Ctx: Context> {
 
     /// Publish a proposal part
     PublishProposalPart(StreamMessage<Ctx::ProposalPart>),
+
+    /// Publish a vote signed by a validator that is not on the network, and hand it to our own consensus.
+    RelayVote(SignedVote<Ctx>),
+
+    /// Publish a proposal made and signed by a validator that is not on the network, and hand it to
+    /// this node's own consensus too (gossip does not deliver a node's own messages back to it).
+    RelayProposal(SignedProposal<Ctx>, Vec<StreamMessage<Ctx::ProposalPart>>),
 
     /// Broadcast status to all direct peers
     BroadcastStatus(Status<Ctx>),
@@ -226,6 +236,8 @@ where
         myself: ActorRef<Msg<Ctx>>,
         args: Args,
     ) -> Result<Self::State, ActorProcessingErr> {
+        let local_peer_id = PeerId::from_bytes(&args.identity.keypair.public().to_peer_id().to_bytes())
+            .expect("a libp2p peer id is a valid peer id");
         let handle = malachitebft_network::spawn(args.identity, args.config, args.metrics).await?;
 
         let (mut recv_handle, ctrl_handle) = handle.split();
@@ -243,6 +255,7 @@ where
             listen_addrs: Vec::new(),
             peers: BTreeSet::new(),
             output_port: OutputPort::with_capacity(128),
+            local_peer_id,
             ctrl_handle: Box::new(ctrl_handle),
             recv_task,
             inbound_requests: HashMap::new(),
@@ -279,6 +292,7 @@ where
             listen_addrs,
             peers,
             output_port,
+            local_peer_id,
             ctrl_handle,
             inbound_requests,
             ..
@@ -321,6 +335,38 @@ where
                 match data {
                     Ok(data) => ctrl_handle.publish(Channel::ProposalParts, data).await?,
                     Err(e) => error!("Failed to encode proposal part: {e:?}"),
+                }
+            }
+
+            Msg::RelayVote(vote) => {
+                match self.codec.encode(&SignedConsensusMsg::Vote(vote.clone())) {
+                    Ok(data) => ctrl_handle.publish(Channel::Consensus, data).await?,
+                    Err(e) => {
+                        error!("Failed to encode relayed vote: {e:?}");
+                        return Ok(());
+                    }
+                }
+                output_port.send(NetworkEvent::Vote(*local_peer_id, vote));
+            }
+
+            Msg::RelayProposal(proposal, parts) => {
+                let msg = SignedConsensusMsg::Proposal(proposal.clone());
+                match self.codec.encode(&msg) {
+                    Ok(data) => ctrl_handle.publish(Channel::Consensus, data).await?,
+                    Err(e) => {
+                        error!("Failed to encode relayed proposal: {e:?}");
+                        return Ok(());
+                    }
+                }
+                for part in &parts {
+                    match self.codec.encode(part) {
+                        Ok(data) => ctrl_handle.publish(Channel::ProposalParts, data).await?,
+                        Err(e) => error!("Failed to encode relayed proposal part: {e:?}"),
+                    }
+                }
+                output_port.send(NetworkEvent::Proposal(*local_peer_id, proposal));
+                for part in parts {
+                    output_port.send(NetworkEvent::ProposalPart(*local_peer_id, part));
                 }
             }
 
