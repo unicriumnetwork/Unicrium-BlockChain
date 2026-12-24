@@ -532,6 +532,8 @@ static struct {
     int rc;
 } job;
 static SemaphoreHandle_t job_go, job_done;
+#define EXEC_STACK (320 * 1024)
+static size_t exec_stack_used; /* the most the exec task has needed so far */
 
 static void exec_task(void *arg) {
     for (;;) {
@@ -541,6 +543,11 @@ static void exec_task(void *arg) {
                             n_codes, job.beneficiary,
                             job.hash, job.lc, sizeof job.lc, &job.lc_len, job.signers, UL_MAX_SIGS, &job.n_signers,
                             (uint8_t *)job.err, sizeof job.err);
+        size_t used = EXEC_STACK - uxTaskGetStackHighWaterMark(NULL);
+        if (used > exec_stack_used) {
+            exec_stack_used = used;
+            printf("exec stack: %u of %u bytes used\n", (unsigned)used, (unsigned)EXEC_STACK);
+        }
         xSemaphoreGive(job_done);
     }
 }
@@ -1023,8 +1030,9 @@ void validator_run(void) {
     reports = xQueueCreate(1, sizeof(report_t));
     job_go = xSemaphoreCreateBinary();
     job_done = xSemaphoreCreateBinary();
-    /* revm, serde and the tries want a deep stack: 96 KB in PSRAM (this task never writes flash) */
-    if (xTaskCreatePinnedToCoreWithCaps(exec_task, "exec", 96 * 1024, NULL, 5, NULL, 1, MALLOC_CAP_SPIRAM) != pdPASS) abort();
+    /* A deep stack, in PSRAM (this task never writes flash): any transaction can call the ML-DSA precompiles, and
+     * ML-DSA-87 (0x14) alone needs about 200 KB. With 96 KB such a transaction crashed the device. */
+    if (xTaskCreatePinnedToCoreWithCaps(exec_task, "exec", EXEC_STACK, NULL, 5, NULL, 1, MALLOC_CAP_SPIRAM) != pdPASS) abort();
     xTaskCreate(report_task, "report", 8192, NULL, 3, NULL);
     uint8_t *rbuf = heap_caps_malloc(RBUF, MALLOC_CAP_SPIRAM);
     if (!rbuf) abort();
